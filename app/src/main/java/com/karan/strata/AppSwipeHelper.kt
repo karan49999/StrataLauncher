@@ -1,5 +1,7 @@
 package com.karan.strata
 
+import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import androidx.recyclerview.widget.RecyclerView
@@ -18,7 +20,36 @@ class AppSwipeHelper(
     private val onSwipeLeft: (Int) -> Unit,
     private val onPullDown: () -> Unit,
     private val onPullUp: () -> Unit,
+    /** True for rows that handle their own taps (apps, folders, contacts). */
+    private val isInteractive: (Int) -> Boolean = isSwipeable,
+    private val onTapEmpty: (MotionEvent) -> Unit = {},
+    private val onDoubleTapEmpty: () -> Unit = {},
+    private val onLongPressEmpty: () -> Unit = {},
 ) : RecyclerView.OnItemTouchListener {
+
+    private var detector: GestureDetector? = null
+    private var downOnEmpty = false
+
+    private fun detector(rv: RecyclerView): GestureDetector = detector ?: GestureDetector(
+        rv.context,
+        object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean = true
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                if (downOnEmpty) onTapEmpty(e)
+                return downOnEmpty
+            }
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (downOnEmpty) onDoubleTapEmpty()
+                return downOnEmpty
+            }
+            override fun onLongPress(e: MotionEvent) {
+                if (downOnEmpty && !decided) {
+                    rv.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    onLongPressEmpty()
+                }
+            }
+        },
+    ).also { detector = it }
 
     private var slop = 0
     private var downX = 0f
@@ -29,6 +60,12 @@ class AppSwipeHelper(
 
     override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
         if (slop == 0) slop = ViewConfiguration.get(rv.context).scaledTouchSlop
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            val child = rv.findChildViewUnder(e.x, e.y)
+            val p = child?.let { rv.getChildAdapterPosition(it) } ?: RecyclerView.NO_POSITION
+            downOnEmpty = p == RecyclerView.NO_POSITION || !isInteractive(p)
+        }
+        detector(rv).onTouchEvent(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = e.x
@@ -73,6 +110,7 @@ class AppSwipeHelper(
     }
 
     override fun onTouchEvent(rv: RecyclerView, e: MotionEvent) {
+        detector(rv).onTouchEvent(e)
         if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
             consuming = false
         }

@@ -108,6 +108,10 @@ class SettingsActivity : ComponentActivity() {
             updatePreview()
         }
         switchRow("Show app icons", "Icons next to app names", prefs.showIcons) { prefs.showIcons = it }
+        switchRow("Plain icons", "One-color outline icons in your text color", prefs.monoIcons) { prefs.monoIcons = it }
+        switchRow("Hide status bar", "Swipe down from the top edge to peek at it", prefs.hideStatusBar) {
+            prefs.hideStatusBar = it
+        }
 
         // ---------------------------------------------------------- home
         section("Home")
@@ -157,7 +161,7 @@ class SettingsActivity : ComponentActivity() {
             }
         }
         column.addView(TextView(this).apply {
-            text = "Strata 2.0 · Lexend font by Bonnie Shaver-Troup & Thomas Jockin (OFL)"
+            text = "Strata 2.1 · Lexend font by Bonnie Shaver-Troup & Thomas Jockin (OFL)"
             textSize = 12f
             setTextColor(0x66FFFFFF)
             setPadding(0, dp(28), 0, 0)

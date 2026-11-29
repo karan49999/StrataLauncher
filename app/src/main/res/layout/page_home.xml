@@ -3,74 +3,15 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
-    <LinearLayout
-        android:id="@+id/home_content"
+    <!-- The clock, date and suggestions are the first row of this list, so everything scrolls together. -->
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/app_list"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:orientation="vertical"
-        android:paddingStart="28dp">
-
-        <TextClock
-            android:id="@+id/clock"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:fontFamily="@font/lexend_light"
-            android:format12Hour="h:mm"
-            android:format24Hour="HH:mm"
-            android:includeFontPadding="false"
-            android:shadowColor="@color/text_shadow"
-            android:shadowDy="1"
-            android:shadowRadius="8"
-            android:textColor="@color/text_primary"
-            android:textSize="68sp" />
-
-        <TextClock
-            android:id="@+id/date"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:format12Hour="EEEE, d MMMM"
-            android:format24Hour="EEEE, d MMMM"
-            android:shadowColor="@color/text_shadow"
-            android:shadowDy="1"
-            android:shadowRadius="6"
-            android:textColor="@color/text_secondary"
-            android:textSize="16sp" />
-
-        <LinearLayout
-            android:id="@+id/suggestions"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="22dp"
-            android:layout_marginEnd="64dp"
-            android:orientation="horizontal"
-            android:visibility="gone" />
-
-        <TextView
-            android:id="@+id/empty_hint"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="40dp"
-            android:layout_marginEnd="64dp"
-            android:lineSpacingExtra="4dp"
-            android:shadowColor="@color/text_shadow"
-            android:shadowRadius="6"
-            android:text="@string/empty_favorites"
-            android:textColor="@color/text_secondary"
-            android:textSize="15sp"
-            android:visibility="gone" />
-
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/app_list"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_marginTop="20dp"
-            android:layout_marginEnd="56dp"
-            android:layout_weight="1"
-            android:clipToPadding="false"
-            android:overScrollMode="never"
-            android:paddingBottom="24dp" />
-    </LinearLayout>
+        android:layout_marginEnd="56dp"
+        android:clipToPadding="false"
+        android:overScrollMode="always"
+        android:scrollbars="none" />
 
     <com.karan.strata.AlphabetScrubber
         android:id="@+id/scrubber"

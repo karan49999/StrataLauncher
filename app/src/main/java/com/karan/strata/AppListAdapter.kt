@@ -17,6 +17,11 @@ import androidx.recyclerview.widget.RecyclerView
 sealed class Row {
     abstract val key: String
 
+    /** Clock, date and suggestions: the first row, so they scroll with the apps. */
+    object HomeHeader : Row() {
+        override val key get() = "home-header"
+    }
+
     data class Header(val title: String) : Row() {
         override val key get() = "h:$title"
     }
@@ -25,8 +30,8 @@ sealed class Row {
         override val key get() = "a:${app.key}"
     }
 
-    class FolderRow(val id: String, val name: String, val apps: List<AppInfo>) : Row() {
-        val icon: Drawable = FolderIconDrawable(apps.map { it.icon })
+    class FolderRow(val id: String, val name: String, val apps: List<AppInfo>, icons: List<Drawable?>) : Row() {
+        val icon: Drawable = FolderIconDrawable(icons)
         override val key get() = "f:$id"
         val signature: String = name + "|" + apps.joinToString(",") { it.key }
     }
@@ -48,6 +53,7 @@ private object RowDiff : DiffUtil.ItemCallback<Row>() {
         oldItem is Row.App && newItem is Row.App -> oldItem.app.label == newItem.app.label && oldItem.app.icon === newItem.app.icon
         oldItem is Row.FolderRow && newItem is Row.FolderRow -> oldItem.signature == newItem.signature
         oldItem is Row.Header && newItem is Row.Header -> true
+        oldItem is Row.HomeHeader && newItem is Row.HomeHeader -> true
         else -> false
     }
 }
@@ -69,6 +75,9 @@ class AppListAdapter(
             notifyItemRangeChanged(0, itemCount)
         }
 
+    /** The pre-built home header view (clock, date, suggestions). */
+    var headerView: View? = null
+
     val rows: List<Row> get() = currentList
 
     fun firstApp(): AppInfo? = currentList.firstNotNullOfOrNull { (it as? Row.App)?.app }
@@ -80,6 +89,7 @@ class AppListAdapter(
         is Row.FolderRow -> TYPE_FOLDER
         is Row.Contact -> TYPE_CONTACT
         is Row.Action -> TYPE_ACTION
+        is Row.HomeHeader -> TYPE_HOME_HEADER
     }
 
     class AppHolder(view: View) : RecyclerView.ViewHolder(view) {
@@ -98,11 +108,16 @@ class AppListAdapter(
 
     class TextHolder(val text: TextView) : RecyclerView.ViewHolder(text)
 
+    class HeaderHolder(val frame: android.widget.FrameLayout) : RecyclerView.ViewHolder(frame)
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
         val inflater = LayoutInflater.from(parent.context)
         return when (viewType) {
             TYPE_APP, TYPE_FOLDER -> AppHolder(inflater.inflate(R.layout.item_app, parent, false))
             TYPE_CONTACT -> ContactHolder(inflater.inflate(R.layout.item_contact, parent, false))
+            TYPE_HOME_HEADER -> HeaderHolder(android.widget.FrameLayout(parent.context).apply {
+                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            })
             TYPE_HEADER -> TextHolder(inflater.inflate(R.layout.item_header, parent, false) as TextView)
             else -> TextHolder(inflater.inflate(R.layout.item_action, parent, false) as TextView)
         }
@@ -112,13 +127,14 @@ class AppListAdapter(
         val l = look
         val labelSize = (if (large) 24f else 20f) * l.scale
         when (val row = getItem(position)) {
+            is Row.HomeHeader -> attachHeader(holder as HeaderHolder)
             is Row.App -> {
                 val h = holder as AppHolder
                 val app = row.app
                 styleLabel(h.label, labelSize, l)
                 h.label.text = app.label
                 h.count.visibility = View.GONE
-                bindIcon(h.icon, app.icon, labelSize, l.showIcons)
+                bindIcon(h.icon, Icons.forApp(app, l), labelSize, l.showIcons)
                 h.itemView.setOnClickListener { onClick(app, it) }
                 h.itemView.setOnLongClickListener {
                     onLongClick(app, it)
@@ -180,6 +196,19 @@ class AppListAdapter(
         }
     }
 
+    private fun attachHeader(holder: HeaderHolder) {
+        val v = headerView ?: return
+        if (v.parent === holder.frame) return
+        (v.parent as? ViewGroup)?.removeView(v)
+        holder.frame.removeAllViews()
+        holder.frame.addView(v, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
+    override fun onViewAttachedToWindow(holder: RecyclerView.ViewHolder) {
+        super.onViewAttachedToWindow(holder)
+        if (holder is HeaderHolder) attachHeader(holder)
+    }
+
     private fun styleLabel(label: TextView, size: Float, l: Look) {
         label.setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
         label.setTextColor(l.textColor)
@@ -209,5 +238,6 @@ class AppListAdapter(
         const val TYPE_ACTION = 2
         const val TYPE_FOLDER = 3
         const val TYPE_CONTACT = 4
+        const val TYPE_HOME_HEADER = 5
     }
 }

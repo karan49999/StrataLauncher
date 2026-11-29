@@ -116,7 +116,7 @@ class FolderOverlay(
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val app = apps[position]
-            holder.icon.setImageDrawable(app.icon)
+            holder.icon.setImageDrawable(Icons.forApp(app, activity.currentLook(), Look.POPUP_TEXT))
             holder.label.text = app.label
             holder.itemView.setOnClickListener {
                 close()

@@ -1,8 +1,16 @@
 package com.karan.strata
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.PixelFormat
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import java.util.Calendar
 import kotlin.math.abs
 import kotlin.math.exp
@@ -14,6 +22,7 @@ data class Look(
     val accent: Int,
     val scale: Float,
     val showIcons: Boolean,
+    val monoIcons: Boolean = true,
 ) {
     val isDarkText: Boolean get() = luminance(textColor) < 0.5
     val shadowColor: Int get() = if (isDarkText) 0x55FFFFFF else 0x99000000.toInt()
@@ -21,7 +30,7 @@ data class Look(
     val faintColor: Int get() = withAlpha(textColor, 0x55)
 
     companion object {
-        fun from(p: Prefs) = Look(p.textColor, p.accentColor, p.textScale, p.showIcons)
+        fun from(p: Prefs) = Look(p.textColor, p.accentColor, p.textScale, p.showIcons, p.monoIcons)
 
         fun luminance(c: Int): Double =
             (0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)) / 255.0
@@ -33,6 +42,58 @@ data class Look(
         val POPUP_TEXT = Color.WHITE
         val POPUP_SUBTEXT = 0xA6FFFFFF.toInt()
     }
+}
+
+/** Hands out app icons in the chosen style, cached so scrolling stays smooth. */
+object Icons {
+    private val cache = HashMap<String, Drawable>()
+
+    fun clear() = cache.clear()
+
+    fun forApp(app: AppInfo, look: Look, color: Int = look.textColor): Drawable? {
+        if (!look.monoIcons) return app.icon
+        return cache.getOrPut(app.key + "|" + color) { MonoIconDrawable(app.monoLayer, app.icon, color) }
+    }
+}
+
+/**
+ * Plain one-color icon: the app's Android 13 themed (monochrome) layer tinted in your text color.
+ * Apps without one get a grey version of their normal icon.
+ */
+class MonoIconDrawable(layer: Drawable?, fallback: Drawable?, color: Int) : Drawable() {
+    private val mono: Drawable? = layer?.let {
+        (it.constantState?.newDrawable() ?: it).mutate().apply {
+            colorFilter = PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN)
+        }
+    }
+    private val grey: Drawable? = if (mono != null) null else fallback?.let {
+        (it.constantState?.newDrawable() ?: it).mutate().apply {
+            colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
+        }
+    }
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        if (mono != null) {
+            // The themed layer is 108dp with the glyph in the middle 72dp, so scale it up 1.5×.
+            val extra = (b.width() * 0.25f).toInt()
+            mono.setBounds(b.left - extra, b.top - extra, b.right + extra, b.bottom + extra)
+            mono.draw(canvas)
+        } else if (grey != null) {
+            grey.bounds = b
+            grey.draw(canvas)
+        }
+    }
+
+    override fun setAlpha(alpha: Int) {
+        mono?.alpha = alpha
+        grey?.alpha = alpha
+    }
+
+    override fun setColorFilter(colorFilter: ColorFilter?) {}
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
 
 object Fonts {

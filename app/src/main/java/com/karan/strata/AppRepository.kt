@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.pm.LauncherApps
 import android.content.pm.ShortcutInfo
 import android.graphics.Rect
+import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
+import android.os.Build
 import android.os.Bundle
 import android.os.UserHandle
 import android.os.UserManager
@@ -17,6 +19,8 @@ class AppInfo(
     val user: UserHandle,
     userSerial: Long,
     val icon: Drawable?,
+    /** Android 13+ "themed icon" layer, used for plain monochrome icons. */
+    val monoLayer: Drawable? = null,
 ) {
     val packageName: String get() = component.packageName
     val key: String = "${component.flattenToString()}#$userSerial"
@@ -52,7 +56,12 @@ class AppRepository(private val context: Context) {
             for (a in activities) {
                 if (a.componentName.packageName == context.packageName) continue
                 val icon = try { a.getBadgedIcon(0) } catch (e: Exception) { null }
-                result += AppInfo(a.label.toString(), a.componentName, user, serial, icon)
+                val mono = if (Build.VERSION.SDK_INT >= 33) {
+                    try { (a.getIcon(0) as? AdaptiveIconDrawable)?.monochrome } catch (e: Exception) { null }
+                } else {
+                    null
+                }
+                result += AppInfo(a.label.toString(), a.componentName, user, serial, icon, mono)
             }
         }
         return result.sortedWith(

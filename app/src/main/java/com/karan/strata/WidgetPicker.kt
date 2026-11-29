@@ -4,14 +4,10 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
-import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
 import android.os.UserManager
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -21,7 +17,7 @@ sealed class WidgetChoice {
 }
 
 /**
- * Widget chooser. With [packageFilter] it shows only that app's widgets with big previews
+ * Simple text-only widget chooser. With [packageFilter] it lists just that app's widgets
  * (used when you swipe right on an app).
  */
 object WidgetPicker {
@@ -32,6 +28,17 @@ object WidgetPicker {
         class System(val info: AppWidgetProviderInfo, val app: String, val label: String) : Item()
     }
 
+    fun systemWidgetsFor(activity: Activity, manager: AppWidgetManager, packageName: String?): List<AppWidgetProviderInfo> {
+        val userManager = activity.getSystemService(UserManager::class.java)
+        return userManager.userProfiles.flatMap { user ->
+            try {
+                manager.getInstalledProvidersForProfile(user)
+            } catch (e: Exception) {
+                emptyList()
+            }
+        }.filter { packageName == null || it.provider.packageName == packageName }
+    }
+
     fun show(
         activity: Activity,
         manager: AppWidgetManager,
@@ -40,37 +47,31 @@ object WidgetPicker {
         onPick: (WidgetChoice) -> Unit,
     ): Boolean {
         val pm = activity.packageManager
-        val userManager = activity.getSystemService(UserManager::class.java)
-        val providers = userManager.userProfiles.flatMap { user ->
-            try {
-                manager.getInstalledProvidersForProfile(user)
-            } catch (e: Exception) {
-                emptyList()
-            }
-        }.filter { packageFilter == null || it.provider.packageName == packageFilter }
-
-        val systemItems = providers.map { info ->
+        val systemItems = systemWidgetsFor(activity, manager, packageFilter).map { info ->
             val app = try {
                 pm.getApplicationLabel(pm.getApplicationInfo(info.provider.packageName, 0)).toString()
             } catch (e: Exception) {
                 info.provider.packageName
             }
-            Item.System(info, app, info.loadLabel(pm) ?: "")
+            Item.System(info, app, info.loadLabel(pm) ?: "Widget")
         }.sortedWith(compareBy<Item.System>({ it.app.lowercase() }, { it.label.lowercase() }))
 
         val items = mutableListOf<Item>()
         if (packageFilter == null) {
-            items += Item.Header("STRATA WIDGETS")
+            items += Item.Header("Strata")
             StrataWidgets.all.forEach { items += Item.Builtin(it) }
-            if (systemItems.isNotEmpty()) items += Item.Header("APP WIDGETS")
+            var lastApp: String? = null
+            systemItems.forEach {
+                if (it.app != lastApp) {
+                    items += Item.Header(it.app)
+                    lastApp = it.app
+                }
+                items += it
+            }
+        } else {
+            items += systemItems
         }
-        items += systemItems
-
         if (items.isEmpty()) return false
-
-        val large = packageFilter != null
-        val densityDpi = activity.resources.displayMetrics.densityDpi
-        val previews = HashMap<Int, Drawable?>()
 
         val adapter = object : BaseAdapter() {
             override fun getCount() = items.size
@@ -87,39 +88,37 @@ object WidgetPicker {
                     val tv = (convertView as? TextView) ?: TextView(activity).apply {
                         typeface = Fonts.medium
                         textSize = 12f
-                        letterSpacing = 0.08f
+                        letterSpacing = 0.06f
                         setTextColor(Prefs.DEFAULT_ACCENT)
-                        setPadding(activity.dp(24), activity.dp(18), activity.dp(24), activity.dp(6))
+                        setPadding(activity.dp(24), activity.dp(16), activity.dp(24), activity.dp(4))
                     }
-                    tv.text = item.text
+                    tv.text = item.text.uppercase()
                     return tv
                 }
-                val row = (convertView as? LinearLayout) ?: buildRow(activity, large)
-                val image = row.getChildAt(0) as ImageView
-                val texts = row.getChildAt(1) as LinearLayout
-                val t1 = texts.getChildAt(0) as TextView
-                val t2 = texts.getChildAt(1) as TextView
+                val row = (convertView as? LinearLayout) ?: LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(activity.dp(24), activity.dp(12), activity.dp(24), activity.dp(12))
+                    addView(TextView(activity).apply {
+                        typeface = Fonts.regular
+                        textSize = 16f
+                    })
+                    addView(TextView(activity).apply {
+                        typeface = Fonts.regular
+                        textSize = 12f
+                        alpha = 0.6f
+                    })
+                }
+                val t1 = row.getChildAt(0) as TextView
+                val t2 = row.getChildAt(1) as TextView
                 when (item) {
                     is Item.Builtin -> {
                         t1.text = item.b.title
                         t2.text = item.b.description
-                        image.setImageDrawable(GradientDrawable().apply {
-                            cornerRadius = activity.dp(14).toFloat()
-                            setColor(0x33FFB86B)
-                            setStroke(activity.dp(2), Prefs.DEFAULT_ACCENT)
-                        })
+                        t2.visibility = View.VISIBLE
                     }
                     is Item.System -> {
-                        t1.text = if (large) item.label else item.app
-                        t2.text = if (large) sizeText(item.info) else item.label
-                        image.setImageDrawable(previews.getOrPut(position) {
-                            try {
-                                item.info.loadPreviewImage(activity, densityDpi)
-                                    ?: item.info.loadIcon(activity, densityDpi)
-                            } catch (e: Exception) {
-                                null
-                            }
-                        })
+                        t1.text = item.label
+                        t2.visibility = View.GONE
                     }
                     is Item.Header -> {}
                 }
@@ -139,48 +138,5 @@ object WidgetPicker {
             .setNegativeButton("Cancel", null)
             .show()
         return true
-    }
-
-    private fun sizeText(info: AppWidgetProviderInfo): String {
-        val cellW = ((info.minWidth / 70f) + 0.5f).toInt().coerceAtLeast(1)
-        val cellH = ((info.minHeight / 70f) + 0.5f).toInt().coerceAtLeast(1)
-        return "Tap to add · about ${cellW}×${cellH}"
-    }
-
-    private fun buildRow(activity: Activity, large: Boolean): LinearLayout {
-        val row = LinearLayout(activity).apply {
-            orientation = if (large) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-            gravity = if (large) Gravity.CENTER_HORIZONTAL else Gravity.CENTER_VERTICAL
-            setPadding(activity.dp(20), activity.dp(12), activity.dp(20), activity.dp(12))
-        }
-        val image = ImageView(activity).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
-        if (large) {
-            row.addView(image, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, activity.dp(150)).apply {
-                bottomMargin = activity.dp(8)
-            })
-        } else {
-            row.addView(image, LinearLayout.LayoutParams(activity.dp(76), activity.dp(52)).apply {
-                marginEnd = activity.dp(16)
-            })
-        }
-        val texts = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = if (large) Gravity.CENTER_HORIZONTAL else Gravity.START
-        }
-        texts.addView(TextView(activity).apply {
-            typeface = Fonts.medium
-            textSize = 16f
-        })
-        texts.addView(TextView(activity).apply {
-            typeface = Fonts.regular
-            textSize = 13f
-            alpha = 0.7f
-        })
-        row.addView(
-            texts,
-            if (large) LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            else LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-        )
-        return row
     }
 }

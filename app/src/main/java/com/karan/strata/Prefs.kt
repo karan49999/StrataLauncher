@@ -54,6 +54,14 @@ class Prefs(context: Context) {
         get() = sp.getInt("accent_color", DEFAULT_ACCENT)
         set(value) = sp.edit().putInt("accent_color", value).apply()
 
+    var monoIcons: Boolean
+        get() = sp.getBoolean("mono_icons", true)
+        set(value) = sp.edit().putBoolean("mono_icons", value).apply()
+
+    var hideStatusBar: Boolean
+        get() = sp.getBoolean("hide_status_bar", true)
+        set(value) = sp.edit().putBoolean("hide_status_bar", value).apply()
+
     // ---- behaviour
     var showSuggestions: Boolean
         get() = sp.getBoolean("show_suggestions", true)
@@ -143,6 +151,11 @@ class Prefs(context: Context) {
         sp.edit().putInt("next_custom_id", id - 1).apply()
         return id
     }
+
+    /** Widget ids bound just for the "swipe right on an app" pop-up, keyed by provider. */
+    fun peekWidgetId(key: String): Int = sp.getInt("peek_$key", -1)
+    fun setPeekWidgetId(key: String, id: Int) = sp.edit().putInt("peek_$key", id).apply()
+    fun removePeekWidget(key: String) = sp.edit().remove("peek_$key").apply()
 
     fun noteText(id: Int): String = sp.getString("note_$id", "").orEmpty()
     fun setNoteText(id: Int, text: String) = sp.edit().putString("note_$id", text).apply()

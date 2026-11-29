@@ -35,11 +35,8 @@ class WidgetPage(
     private val container = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
 
     private val emptyHint = TextView(ctx).apply {
-        text = if (index == 0) {
-            "Left widget page\n\nAdd a clock, notes, weather, calendar…\nTip: swipe right on any app to see its widgets."
-        } else {
-            "Right widget page\n\nAdd music, battery, to-do lists…\nTip: swipe right on any app to see its widgets."
-        }
+        text = "Widget page ${index + 1} of ${MainActivity.WIDGET_PAGES}\n\n" +
+            "Add clocks, notes, music, weather…\nKeep swiping right to loop through all pages."
         textSize = 15f
         gravity = Gravity.CENTER
         setLineSpacing(ctx.dp(4).toFloat(), 1f)
@@ -146,11 +143,14 @@ class WidgetPage(
         )
         if (i > 0) items += StrataPopup.Item("Move up") { move(e, -1) }
         if (i in 0 until entries.size - 1) items += StrataPopup.Item("Move down") { move(e, +1) }
-        items += StrataPopup.Item(if (index == 0) "Move to right page" else "Move to left page") {
-            entries.remove(e)
-            save()
-            rebuild()
-            activity.moveWidgetToPage(e, 1 - index)
+        for (target in 0 until MainActivity.WIDGET_PAGES) {
+            if (target == index) continue
+            items += StrataPopup.Item("Move to page ${target + 1}") {
+                entries.remove(e)
+                save()
+                rebuild()
+                activity.moveWidgetToPage(e, target)
+            }
         }
         if (info?.configure != null) {
             items += StrataPopup.Item("Widget settings") {

@@ -23,6 +23,7 @@ import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -39,6 +40,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.widget.doAfterTextChanged
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -53,11 +55,16 @@ class MainActivity : ComponentActivity() {
         private const val WIDGET_HOST_ID = 4242
         private const val REQ_CONFIGURE_WIDGET = 501
         const val REQ_RECONFIGURE_WIDGET = 502
-        private const val PAGE_LEFT = 0
-        private const val PAGE_HOME = 1
-        private const val PAGE_RIGHT = 2
+        const val WIDGET_PAGES = 4
+        /** Home + 4 widget pages, repeated so swiping loops forever. */
+        private const val REAL_PAGES = WIDGET_PAGES + 1
+        private const val LOOP = 4000
+        private const val START = (LOOP / 2) * REAL_PAGES
+        /** Left-to-right order of the page dots (real page indices; 0 = home). */
+        private val DOT_ORDER = intArrayOf(3, 4, 0, 1, 2)
         private const val STATE_PENDING_ID = "pending_widget_id"
         private const val STATE_PENDING_PAGE = "pending_widget_page"
+        private const val STATE_PENDING_PEEK = "pending_widget_peek"
     }
 
     private lateinit var prefs: Prefs
@@ -70,7 +77,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var pager: ViewPager2
     private lateinit var dots: LinearLayout
     private lateinit var homeView: HomeGestureLayout
-    private lateinit var homeContent: View
+    private lateinit var headerView: View
     private lateinit var clock: TextClock
     private lateinit var date: TextClock
     private lateinit var suggestionsRow: LinearLayout
@@ -84,8 +91,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var searchInput: EditText
     private lateinit var searchAdapter: AppListAdapter
     private lateinit var folderOverlay: FolderOverlay
+    private lateinit var peekOverlay: PeekOverlay
 
-    private val widgetPages = mutableListOf<WidgetPage>() // [0] = left, [1] = right
+    private val widgetPages = mutableListOf<WidgetPage>() // widget pages 1–4
 
     private var allApps: List<AppInfo> = emptyList()
     private var showingAll = false
@@ -99,6 +107,8 @@ class MainActivity : ComponentActivity() {
 
     private var pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
     private var pendingPage = 0
+    /** Non-null while binding a widget for the pop-up instead of a page. */
+    private var pendingPeekKey: String? = null
 
     private val bindWidgetLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -137,11 +147,13 @@ class MainActivity : ComponentActivity() {
         savedInstanceState?.let {
             pendingWidgetId = it.getInt(STATE_PENDING_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
             pendingPage = it.getInt(STATE_PENDING_PAGE, 0)
+            pendingPeekKey = it.getString(STATE_PENDING_PEEK)
         }
 
         setupHome()
         setupSearch()
         setupFolders()
+        peekOverlay = PeekOverlay(this, findViewById(R.id.peek_overlay)) { id, info -> pinPeekWidget(id, info) }
         setupPager()
         setupInsets()
         setupBack()
@@ -160,6 +172,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        applyStatusBar()
         applyLook()
         refreshHome()
     }
@@ -172,6 +185,7 @@ class MainActivity : ComponentActivity() {
         }
         closeSearch()
         folderOverlay.close()
+        peekOverlay.close()
         showFavorites()
     }
 
@@ -186,7 +200,25 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         outState.putInt(STATE_PENDING_ID, pendingWidgetId)
         outState.putInt(STATE_PENDING_PAGE, pendingPage)
+        outState.putString(STATE_PENDING_PEEK, pendingPeekKey)
     }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyStatusBar()
+    }
+
+    private fun applyStatusBar() {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (prefs.hideStatusBar) {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.statusBars())
+        }
+    }
+
+    fun currentLook(): Look = look ?: Look.from(prefs)
 
     /** Home button pressed while we're already in front. */
     override fun onNewIntent(intent: Intent) {
@@ -194,7 +226,11 @@ class MainActivity : ComponentActivity() {
         if (intent.action == Intent.ACTION_MAIN) {
             closeSearch()
             folderOverlay.close()
-            if (pager.currentItem != PAGE_HOME) pager.setCurrentItem(PAGE_HOME, true) else showFavorites()
+            peekOverlay.close()
+            if (!isHome()) goToPage(0, true) else {
+                showFavorites()
+                appList.smoothScrollToPosition(0)
+            }
         }
     }
 
@@ -204,6 +240,7 @@ class MainActivity : ComponentActivity() {
         val l = Look.from(prefs)
         if (l == look) return
         look = l
+        Icons.clear()
 
         clock.setTextColor(l.textColor)
         clock.textSize = 68f * l.scale
@@ -231,13 +268,13 @@ class MainActivity : ComponentActivity() {
 
     private fun setupHome() {
         homeView = layoutInflater.inflate(R.layout.page_home, null) as HomeGestureLayout
-        homeContent = homeView.findViewById(R.id.home_content)
-        clock = homeView.findViewById(R.id.clock)
-        date = homeView.findViewById(R.id.date)
-        suggestionsRow = homeView.findViewById(R.id.suggestions)
         appList = homeView.findViewById(R.id.app_list)
         scrubber = homeView.findViewById(R.id.scrubber)
-        emptyHint = homeView.findViewById(R.id.empty_hint)
+        headerView = layoutInflater.inflate(R.layout.home_header, appList, false)
+        clock = headerView.findViewById(R.id.clock)
+        date = headerView.findViewById(R.id.date)
+        suggestionsRow = headerView.findViewById(R.id.suggestions)
+        emptyHint = headerView.findViewById(R.id.empty_hint)
 
         clock.typeface = Fonts.light
         listManager = LinearLayoutManager(this)
@@ -252,20 +289,23 @@ class MainActivity : ComponentActivity() {
             onFolderClick = { row, _ -> folderOverlay.open(row.id, row.name, row.apps) },
             onFolderLongClick = { row, v -> showFolderMenu(row, v) },
         )
+        homeAdapter.headerView = headerView
         appList.adapter = homeAdapter
         appList.addOnItemTouchListener(AppSwipeHelper(
             isSwipeable = { pos -> homeAdapter.rows.getOrNull(pos) is Row.App },
             onSwipeRight = { pos -> (homeAdapter.rows.getOrNull(pos) as? Row.App)?.let { showAppWidgets(it.app) } },
-            onSwipeLeft = { pager.setCurrentItem(PAGE_RIGHT, true) },
+            onSwipeLeft = { pager.setCurrentItem(pager.currentItem + 1, true) },
             onPullDown = { if (showingAll) showFavorites() else expandNotifications() },
             onPullUp = { openSearch() },
+            isInteractive = { pos ->
+                val r = homeAdapter.rows.getOrNull(pos)
+                r is Row.App || r is Row.FolderRow
+            },
+            onTapEmpty = { e -> onHeaderTap(e) },
+            onDoubleTapEmpty = { if (prefs.lockOnHomeDoubleTap) LockService.lock(this) },
+            onLongPressEmpty = { showHomeMenu() },
         ))
-
-        clock.setOnClickListener { safeStart(Intent(AlarmClock.ACTION_SHOW_ALARMS)) }
-        clock.setOnLongClickListener { openSettings(); true }
-        date.setOnClickListener {
-            safeStart(Intent(Intent.ACTION_VIEW, Uri.parse("content://com.android.calendar/time")))
-        }
+        // Suggested apps are real buttons, so taps on them are handled by the views themselves.
 
         homeView.canScrollUp = { appList.canScrollVertically(-1) }
         homeView.canScrollDown = { appList.canScrollVertically(1) }
@@ -288,17 +328,37 @@ class MainActivity : ComponentActivity() {
         return allApps.filter { it.key !in hidden }
     }
 
+    /** Tap on the header (not on a suggested app): clock → alarms, date → calendar. */
+    private fun onHeaderTap(e: MotionEvent) {
+        if (hit(clock, e)) {
+            safeStart(Intent(AlarmClock.ACTION_SHOW_ALARMS))
+        } else if (hit(date, e)) {
+            safeStart(Intent(Intent.ACTION_VIEW, Uri.parse("content://com.android.calendar/time")))
+        }
+    }
+
+    private fun hit(view: View, e: MotionEvent): Boolean {
+        if (!view.isShown) return false
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        return e.rawX >= loc[0] && e.rawX <= loc[0] + view.width && e.rawY >= loc[1] && e.rawY <= loc[1] + view.height
+    }
+
     private fun favoriteRows(): List<Row> {
+        val l = currentLook()
         val byKey = allApps.associateBy { it.key }
         val folders = prefs.folders().associateBy { it.id }
-        return prefs.favorites.mapNotNull { entry ->
+        val rows = mutableListOf<Row>(Row.HomeHeader)
+        prefs.favorites.forEach { entry ->
             if (entry.startsWith(Prefs.FOLDER_PREFIX)) {
-                val f = folders[entry.removePrefix(Prefs.FOLDER_PREFIX)] ?: return@mapNotNull null
-                Row.FolderRow(f.id, f.name, f.apps.mapNotNull { byKey[it] })
+                val f = folders[entry.removePrefix(Prefs.FOLDER_PREFIX)] ?: return@forEach
+                val apps = f.apps.mapNotNull { byKey[it] }
+                rows += Row.FolderRow(f.id, f.name, apps, apps.map { Icons.forApp(it, l) })
             } else {
-                byKey[entry]?.let { Row.App(it) }
+                byKey[entry]?.let { rows += Row.App(it) }
             }
         }
+        return rows
     }
 
     private fun buildAllRows(): List<Row> {
@@ -323,7 +383,7 @@ class MainActivity : ComponentActivity() {
         } else {
             val rows = favoriteRows()
             homeAdapter.submitList(rows)
-            emptyHint.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+            emptyHint.visibility = if (rows.size <= 1) View.VISIBLE else View.GONE
         }
         refreshSuggestions()
     }
@@ -374,7 +434,7 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshSuggestions() {
         val l = look ?: Look.from(prefs)
-        if (!prefs.showSuggestions || showingAll) {
+        if (!prefs.showSuggestions) {
             suggestionsRow.visibility = View.GONE
             return
         }
@@ -396,7 +456,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             if (l.showIcons) {
-                cell.addView(ImageView(this).apply { setImageDrawable(app.icon) }, LinearLayout.LayoutParams(dp(40), dp(40)))
+                cell.addView(ImageView(this).apply { setImageDrawable(Icons.forApp(app, l)) }, LinearLayout.LayoutParams(dp(36), dp(36)))
             }
             cell.addView(TextView(this).apply {
                 text = app.label
@@ -863,13 +923,14 @@ class MainActivity : ComponentActivity() {
         pager = findViewById(R.id.pager)
         dots = findViewById(R.id.page_dots)
 
-        widgetPages += WidgetPage(this, 0, prefs)
-        widgetPages += WidgetPage(this, 1, prefs)
-        val pages = listOf<View>(widgetPages[0].root, homeView, widgetPages[1].root)
+        repeat(WIDGET_PAGES) { widgetPages += WidgetPage(this, it, prefs) }
+        // Real page order going rightwards: Home, W4, W3, W2, W1 (then Home again).
+        // So swiping right from Home shows widget page 1, then 2, 3, 4, and back to Home.
+        val pages = listOf<View>(homeView) + (WIDGET_PAGES - 1 downTo 0).map { widgetPages[it].root }
 
-        pager.adapter = PagesAdapter(pages)
-        pager.offscreenPageLimit = 2
-        pager.setCurrentItem(PAGE_HOME, false)
+        pager.adapter = LoopPagesAdapter(pages)
+        pager.offscreenPageLimit = 1
+        pager.setCurrentItem(START, false)
         // Gentle fade + depth while swiping between pages.
         pager.setPageTransformer { page, position ->
             val p = abs(position).coerceAtMost(1f)
@@ -880,7 +941,7 @@ class MainActivity : ComponentActivity() {
         }
         (pager.getChildAt(0) as? RecyclerView)?.overScrollMode = View.OVER_SCROLL_NEVER
 
-        repeat(pages.size) {
+        repeat(REAL_PAGES) {
             val dot = View(this).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
@@ -892,19 +953,44 @@ class MainActivity : ComponentActivity() {
                 marginEnd = dp(4)
             })
         }
-        updateDots(PAGE_HOME)
+        updateDots(0)
         pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageSelected(position: Int) {
-                updateDots(position)
-                if (position != PAGE_HOME) showFavorites()
+                val real = position % REAL_PAGES
+                updateDots(real)
+                if (real != 0) showFavorites()
             }
         })
     }
 
-    private fun updateDots(selected: Int) {
+    private fun realPage(): Int = pager.currentItem % REAL_PAGES
+    private fun isHome(): Boolean = realPage() == 0
+
+    /** Real index of widget page [i] (0-based). */
+    private fun realIndexOfWidgetPage(i: Int): Int = REAL_PAGES - 1 - i
+
+    /** Go to real page [real] (0 = home) by the shortest way round the loop. */
+    private fun goToPage(real: Int, smooth: Boolean) {
+        val cur = pager.currentItem
+        var delta = real - realPage()
+        if (delta > REAL_PAGES / 2) delta -= REAL_PAGES
+        if (delta < -REAL_PAGES / 2) delta += REAL_PAGES
+        pager.setCurrentItem(cur + delta, smooth)
+    }
+
+    private fun goToWidgetPage(i: Int) = goToPage(realIndexOfWidgetPage(i), true)
+
+    private fun updateDots(real: Int) {
         for (i in 0 until dots.childCount) {
-            dots.getChildAt(i).animate().alpha(if (i == selected) 0.95f else 0.35f).setDuration(150).start()
+            dots.getChildAt(i).animate().alpha(if (DOT_ORDER[i] == real) 0.95f else 0.35f).setDuration(150).start()
         }
+    }
+
+    private fun askPage(title: String, onPick: (Int) -> Unit) {
+        AlertDialog.Builder(this, R.style.Theme_Strata_Dialog)
+            .setTitle(title)
+            .setItems(Array(WIDGET_PAGES) { "Widget page ${it + 1}" }) { _, which -> onPick(which) }
+            .show()
     }
 
     /** Called by a WidgetPage's "+ Add widget" button. */
@@ -912,15 +998,36 @@ class MainActivity : ComponentActivity() {
         WidgetPicker.show(this, widgetManager) { choice -> addChoice(page, choice) }
     }
 
-    /** Swipe right on an app (or "Widgets" in its menu): show only that app's widgets. */
+    /** Swipe right on an app (or "Widgets" in its menu): list its widgets by name; tap one to open it. */
     private fun showAppWidgets(app: AppInfo) {
-        val shown = WidgetPicker.show(this, widgetManager, app.packageName, "${app.label} widgets") { choice ->
-            AlertDialog.Builder(this, R.style.Theme_Strata_Dialog)
-                .setTitle("Add to which page?")
-                .setItems(arrayOf("Left page", "Right page")) { _, which -> addChoice(which, choice) }
-                .show()
+        val shown = WidgetPicker.show(this, widgetManager, app.packageName, app.label) { choice ->
+            if (choice is WidgetChoice.System) peekWidget(choice.info)
         }
         if (!shown) toast("${app.label} has no widgets")
+    }
+
+    private fun peekKey(info: AppWidgetProviderInfo) =
+        info.provider.flattenToString() + "#" + info.profile.hashCode()
+
+    /** Opens the widget live in a pop-up. It's bound once and reused, so it opens instantly next time. */
+    private fun peekWidget(info: AppWidgetProviderInfo) {
+        val key = peekKey(info)
+        val existing = prefs.peekWidgetId(key)
+        if (existing != -1 && widgetManager.getAppWidgetInfo(existing)?.provider == info.provider) {
+            peekOverlay.show(existing, info)
+            return
+        }
+        pendingPeekKey = key
+        bindAndAdd(0, info)
+    }
+
+    /** "Keep on a widget page" from the pop-up: move that same widget onto a page. */
+    private fun pinPeekWidget(id: Int, info: AppWidgetProviderInfo) {
+        askPage("Keep on which page?") { page ->
+            prefs.removePeekWidget(peekKey(info))
+            widgetPages[page].addSystemWidget(id)
+            goToWidgetPage(page)
+        }
     }
 
     private fun addChoice(page: Int, choice: WidgetChoice) {
@@ -928,7 +1035,7 @@ class MainActivity : ComponentActivity() {
             is WidgetChoice.Builtin -> {
                 val entry = WidgetEntry(prefs.nextCustomWidgetId(), StrataWidgets.defaultHeightDp(choice.type), choice.type)
                 widgetPages[page].addEntry(entry)
-                pager.setCurrentItem(if (page == 0) PAGE_LEFT else PAGE_RIGHT, true)
+                goToWidgetPage(page)
             }
             is WidgetChoice.System -> bindAndAdd(page, choice.info)
         }
@@ -983,8 +1090,15 @@ class MainActivity : ComponentActivity() {
         val id = pendingWidgetId
         if (id == AppWidgetManager.INVALID_APPWIDGET_ID) return
         pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+        val peek = pendingPeekKey
+        pendingPeekKey = null
+        if (peek != null) {
+            prefs.setPeekWidgetId(peek, id)
+            widgetManager.getAppWidgetInfo(id)?.let { peekOverlay.show(id, it) }
+            return
+        }
         widgetPages[pendingPage].addSystemWidget(id)
-        pager.setCurrentItem(if (pendingPage == 0) PAGE_LEFT else PAGE_RIGHT, true)
+        goToWidgetPage(pendingPage)
     }
 
     private fun cancelPendingWidget() {
@@ -992,11 +1106,12 @@ class MainActivity : ComponentActivity() {
             widgetHost.deleteAppWidgetId(pendingWidgetId)
         }
         pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+        pendingPeekKey = null
     }
 
     fun moveWidgetToPage(entry: WidgetEntry, page: Int) {
         widgetPages[page].addEntry(entry)
-        pager.setCurrentItem(if (page == 0) PAGE_LEFT else PAGE_RIGHT, true)
+        goToWidgetPage(page)
     }
 
     @Deprecated("Needed for AppWidgetHost.startAppWidgetConfigureActivityForResult")
@@ -1012,10 +1127,9 @@ class MainActivity : ComponentActivity() {
     // ================================================================ menus & settings
 
     private fun showHomeMenu() {
-        StrataPopup(this).show(clock, "Strata", listOf(
+        StrataPopup(this).show(appList, "Strata", listOf(
             StrataPopup.Item("Launcher settings") { openSettings() },
-            StrataPopup.Item("Add widget to left page") { startAddWidget(0) },
-            StrataPopup.Item("Add widget to right page") { startAddWidget(1) },
+            StrataPopup.Item("Add widget…") { askPage("Add widget to") { startAddWidget(it) } },
             StrataPopup.Item("Search") { openSearch() },
             StrataPopup.Item("Lock screen") { LockService.lock(this) },
             StrataPopup.Item("Wallpaper") {
@@ -1033,10 +1147,10 @@ class MainActivity : ComponentActivity() {
     private fun setupInsets() {
         val root = findViewById<View>(R.id.root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
 
-            homeContent.setPadding(dp(28), bars.top + dp(36), 0, bars.bottom + dp(16))
+            appList.setPadding(dp(28), bars.top + dp(36), 0, bars.bottom + dp(24))
             (scrubber.layoutParams as FrameLayout.LayoutParams).apply {
                 topMargin = bars.top + dp(150)
                 bottomMargin = bars.bottom + dp(56)
@@ -1054,10 +1168,11 @@ class MainActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    peekOverlay.isOpen -> peekOverlay.close()
                     folderOverlay.isOpen -> folderOverlay.close()
                     searchOverlay.visibility == View.VISIBLE -> closeSearch()
                     showingAll -> showFavorites()
-                    pager.currentItem != PAGE_HOME -> pager.setCurrentItem(PAGE_HOME, true)
+                    !isHome() -> goToPage(0, true)
                 }
             }
         })
@@ -1082,14 +1197,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** ViewPager2 adapter that just hosts three pre-built page views. */
-    private class PagesAdapter(private val pages: List<View>) :
-        RecyclerView.Adapter<PagesAdapter.Holder>() {
+    /**
+     * Endless ViewPager2 adapter: the five real pages repeat, so you can keep swiping in a loop.
+     * Each real page is a single view that moves into whichever holder is showing it.
+     */
+    private class LoopPagesAdapter(private val pages: List<View>) :
+        RecyclerView.Adapter<LoopPagesAdapter.Holder>() {
 
-        class Holder(val frame: FrameLayout) : RecyclerView.ViewHolder(frame)
+        class Holder(val frame: FrameLayout) : RecyclerView.ViewHolder(frame) {
+            var real = 0
+        }
 
-        override fun getItemCount() = pages.size
-        override fun getItemViewType(position: Int) = position
+        override fun getItemCount() = pages.size * LOOP
+        override fun getItemViewType(position: Int) = position % pages.size
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
             val frame = FrameLayout(parent.context).apply {
@@ -1102,7 +1222,17 @@ class MainActivity : ComponentActivity() {
         }
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
-            val page = pages[position]
+            holder.real = position % pages.size
+            attach(holder)
+        }
+
+        override fun onViewAttachedToWindow(holder: Holder) {
+            super.onViewAttachedToWindow(holder)
+            attach(holder)
+        }
+
+        private fun attach(holder: Holder) {
+            val page = pages[holder.real]
             if (page.parent === holder.frame) return
             (page.parent as? ViewGroup)?.removeView(page)
             holder.frame.removeAllViews()
