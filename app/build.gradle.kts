@@ -15,6 +15,16 @@ android {
         versionName = "2.1"
     }
 
+    // A fixed key so every GitHub build can install over the previous one.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("strata-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
