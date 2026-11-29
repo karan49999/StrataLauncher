@@ -6,4 +6,5 @@
     <color name="text_hint">#99FFFFFF</color>
     <color name="text_shadow">#99000000</color>
     <color name="search_scrim">#EB0E0E12</color>
+    <color name="settings_bg">#FF101014</color>
 </resources>

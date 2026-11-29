@@ -1,10 +1,13 @@
 package com.karan.strata
 
-import android.annotation.SuppressLint
+import android.Manifest
 import android.app.ActivityOptions
 import android.app.AlertDialog
 import android.app.SearchManager
 import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProviderInfo
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
@@ -17,16 +20,18 @@ import android.os.Looper
 import android.os.Process
 import android.os.UserHandle
 import android.provider.AlarmClock
+import android.provider.ContactsContract
 import android.provider.MediaStore
-import android.provider.Settings
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
+import android.widget.TextClock
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -38,7 +43,9 @@ import androidx.core.widget.doAfterTextChanged
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
+import java.util.UUID
 import java.util.concurrent.Executors
+import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
 
@@ -64,6 +71,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var dots: LinearLayout
     private lateinit var homeView: HomeGestureLayout
     private lateinit var homeContent: View
+    private lateinit var clock: TextClock
+    private lateinit var date: TextClock
+    private lateinit var suggestionsRow: LinearLayout
     private lateinit var appList: RecyclerView
     private lateinit var listManager: LinearLayoutManager
     private lateinit var scrubber: AlphabetScrubber
@@ -73,13 +83,18 @@ class MainActivity : ComponentActivity() {
     private lateinit var searchOverlay: View
     private lateinit var searchInput: EditText
     private lateinit var searchAdapter: AppListAdapter
+    private lateinit var folderOverlay: FolderOverlay
 
     private val widgetPages = mutableListOf<WidgetPage>() // [0] = left, [1] = right
 
     private var allApps: List<AppInfo> = emptyList()
     private var showingAll = false
+    private var pendingLetter: Char? = null
+    private var look: Look? = null
+    private var searchSeq = 0
 
     private val executor = Executors.newSingleThreadExecutor()
+    private val searchExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
@@ -88,6 +103,12 @@ class MainActivity : ComponentActivity() {
     private val bindWidgetLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == RESULT_OK) configureOrAddPending() else cancelPendingWidget()
+        }
+
+    private val contactsPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            prefs.searchContacts = granted
+            if (searchOverlay.visibility == View.VISIBLE) updateSearch(searchInput.text.toString())
         }
 
     private val packageCallback = object : LauncherApps.Callback() {
@@ -100,10 +121,11 @@ class MainActivity : ComponentActivity() {
             reloadApps()
     }
 
-    // ---------------------------------------------------------------- lifecycle
+    // ================================================================ lifecycle
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Fonts.init(this)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.activity_main)
 
@@ -119,6 +141,7 @@ class MainActivity : ComponentActivity() {
 
         setupHome()
         setupSearch()
+        setupFolders()
         setupPager()
         setupInsets()
         setupBack()
@@ -135,14 +158,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        applyLook()
+        refreshHome()
+    }
+
     override fun onStop() {
         super.onStop()
         try {
             widgetHost.stopListening()
         } catch (_: Exception) {
         }
-        // Coming back to the launcher should feel fresh.
         closeSearch()
+        folderOverlay.close()
         showFavorites()
     }
 
@@ -150,6 +179,7 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         repo.launcherApps.unregisterCallback(packageCallback)
         executor.shutdown()
+        searchExecutor.shutdown()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -163,34 +193,77 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         if (intent.action == Intent.ACTION_MAIN) {
             closeSearch()
+            folderOverlay.close()
             if (pager.currentItem != PAGE_HOME) pager.setCurrentItem(PAGE_HOME, true) else showFavorites()
         }
     }
 
-    // ---------------------------------------------------------------- home page
+    // ================================================================ appearance
+
+    private fun applyLook() {
+        val l = Look.from(prefs)
+        if (l == look) return
+        look = l
+
+        clock.setTextColor(l.textColor)
+        clock.textSize = 68f * l.scale
+        clock.setShadowLayer(8f, 0f, 1f, l.shadowColor)
+        date.setTextColor(l.secondaryColor)
+        date.textSize = 16f * l.scale
+        date.setShadowLayer(6f, 0f, 1f, l.shadowColor)
+        emptyHint.setTextColor(l.secondaryColor)
+        emptyHint.setShadowLayer(6f, 0f, 1f, l.shadowColor)
+        scrubber.textColor = l.textColor
+        scrubber.accent = l.accent
+        scrubber.shadowColor = l.shadowColor
+        homeAdapter.look = l
+        searchAdapter.look = l.copy(textColor = Look.POPUP_TEXT)
+        widgetPages.forEach {
+            it.look = l
+            it.rebuild()
+        }
+        for (i in 0 until dots.childCount) {
+            (dots.getChildAt(i).background as GradientDrawable).setColor(l.textColor)
+        }
+    }
+
+    // ================================================================ home page
 
     private fun setupHome() {
         homeView = layoutInflater.inflate(R.layout.page_home, null) as HomeGestureLayout
         homeContent = homeView.findViewById(R.id.home_content)
+        clock = homeView.findViewById(R.id.clock)
+        date = homeView.findViewById(R.id.date)
+        suggestionsRow = homeView.findViewById(R.id.suggestions)
         appList = homeView.findViewById(R.id.app_list)
         scrubber = homeView.findViewById(R.id.scrubber)
         emptyHint = homeView.findViewById(R.id.empty_hint)
 
+        clock.typeface = Fonts.light
         listManager = LinearLayoutManager(this)
         appList.layoutManager = listManager
+        appList.setHasFixedSize(true)
+        appList.setItemViewCacheSize(24)
+        appList.itemAnimator = null
         homeAdapter = AppListAdapter(
             large = true,
             onClick = { app, v -> launch(app, v) },
-            onLongClick = { app, v -> showAppMenu(app, v) },
+            onLongClick = { app, v -> showAppMenu(app, v, null) },
+            onFolderClick = { row, _ -> folderOverlay.open(row.id, row.name, row.apps) },
+            onFolderLongClick = { row, v -> showFolderMenu(row, v) },
         )
-        homeAdapter.showIcons = prefs.showIcons
         appList.adapter = homeAdapter
+        appList.addOnItemTouchListener(AppSwipeHelper(
+            isSwipeable = { pos -> homeAdapter.rows.getOrNull(pos) is Row.App },
+            onSwipeRight = { pos -> (homeAdapter.rows.getOrNull(pos) as? Row.App)?.let { showAppWidgets(it.app) } },
+            onSwipeLeft = { pager.setCurrentItem(PAGE_RIGHT, true) },
+            onPullDown = { if (showingAll) showFavorites() else expandNotifications() },
+            onPullUp = { openSearch() },
+        ))
 
-        homeView.findViewById<View>(R.id.clock).apply {
-            setOnClickListener { safeStart(Intent(AlarmClock.ACTION_SHOW_ALARMS)) }
-            setOnLongClickListener { showSettings(); true }
-        }
-        homeView.findViewById<View>(R.id.date).setOnClickListener {
+        clock.setOnClickListener { safeStart(Intent(AlarmClock.ACTION_SHOW_ALARMS)) }
+        clock.setOnLongClickListener { openSettings(); true }
+        date.setOnClickListener {
             safeStart(Intent(Intent.ACTION_VIEW, Uri.parse("content://com.android.calendar/time")))
         }
 
@@ -198,9 +271,16 @@ class MainActivity : ComponentActivity() {
         homeView.canScrollDown = { appList.canScrollVertically(1) }
         homeView.onSwipeDown = { if (showingAll) showFavorites() else expandNotifications() }
         homeView.onSwipeUp = { openSearch() }
-        homeView.onLongPressEmpty = { showSettings() }
+        homeView.onLongPressEmpty = { showHomeMenu() }
+        homeView.onDoubleTapEmpty = { if (prefs.lockOnHomeDoubleTap) LockService.lock(this) }
 
         scrubber.onLetter = { letter -> showAllAt(letter) }
+        scrubber.onDoubleTap = {
+            if (prefs.lockOnScrubberDoubleTap) {
+                showFavorites()
+                LockService.lock(this)
+            }
+        }
     }
 
     private fun visibleApps(): List<AppInfo> {
@@ -208,9 +288,17 @@ class MainActivity : ComponentActivity() {
         return allApps.filter { it.key !in hidden }
     }
 
-    private fun favoriteApps(): List<AppInfo> {
+    private fun favoriteRows(): List<Row> {
         val byKey = allApps.associateBy { it.key }
-        return prefs.favorites.mapNotNull { byKey[it] }
+        val folders = prefs.folders().associateBy { it.id }
+        return prefs.favorites.mapNotNull { entry ->
+            if (entry.startsWith(Prefs.FOLDER_PREFIX)) {
+                val f = folders[entry.removePrefix(Prefs.FOLDER_PREFIX)] ?: return@mapNotNull null
+                Row.FolderRow(f.id, f.name, f.apps.mapNotNull { byKey[it] })
+            } else {
+                byKey[entry]?.let { Row.App(it) }
+            }
+        }
     }
 
     private fun buildAllRows(): List<Row> {
@@ -218,7 +306,7 @@ class MainActivity : ComponentActivity() {
         var last: Char? = null
         for (app in visibleApps()) {
             if (app.section != last) {
-                rows += Row.Header(app.section)
+                rows += Row.Header(app.section.toString())
                 last = app.section
             }
             rows += Row.App(app)
@@ -227,34 +315,110 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshHome() {
+        if (allApps.isEmpty()) return
         scrubber.available = visibleApps().map { it.section }.toSet()
         if (showingAll) {
-            homeAdapter.submit(buildAllRows())
+            homeAdapter.submitList(buildAllRows()) { scrollToPendingLetter() }
             emptyHint.visibility = View.GONE
         } else {
-            val favs = favoriteApps()
-            homeAdapter.submit(favs.map { Row.App(it) })
-            emptyHint.visibility = if (favs.isEmpty()) View.VISIBLE else View.GONE
+            val rows = favoriteRows()
+            homeAdapter.submitList(rows)
+            emptyHint.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
         }
+        refreshSuggestions()
     }
 
     private fun showAllAt(letter: Char) {
+        pendingLetter = letter
         if (!showingAll) {
             showingAll = true
+            suggestionsRow.visibility = View.GONE
+            appList.alpha = 0.4f
+            appList.animate().alpha(1f).setDuration(160).start()
             refreshHome()
-            appList.alpha = 0.3f
-            appList.animate().alpha(1f).setDuration(150).start()
+        } else {
+            scrollToPendingLetter()
         }
-        val pos = homeAdapter.rows.indexOfFirst { it is Row.Header && it.letter == letter }
+    }
+
+    private fun scrollToPendingLetter() {
+        val letter = pendingLetter ?: return
+        val pos = homeAdapter.rows.indexOfFirst { it is Row.Header && it.title == letter.toString() }
         if (pos >= 0) listManager.scrollToPositionWithOffset(pos, 0)
     }
 
     private fun showFavorites() {
         if (!showingAll) return
         showingAll = false
+        pendingLetter = null
         refreshHome()
         listManager.scrollToPosition(0)
     }
+
+    // ---------------------------------------------------------------- suggestions
+
+    private fun topUsedApps(limit: Int, exclude: Set<String>): List<AppInfo> {
+        val scores = Suggestions.scores(prefs.launchHistory())
+        if (scores.isEmpty()) return emptyList()
+        return visibleApps()
+            .filter { it.key !in exclude && (scores[it.key] ?: 0.0) > 0.05 }
+            .sortedByDescending { scores[it.key] ?: 0.0 }
+            .take(limit)
+    }
+
+    private fun onHomeKeys(): Set<String> {
+        val set = prefs.favorites.toMutableSet()
+        prefs.folders().forEach { set.addAll(it.apps) }
+        return set
+    }
+
+    private fun refreshSuggestions() {
+        val l = look ?: Look.from(prefs)
+        if (!prefs.showSuggestions || showingAll) {
+            suggestionsRow.visibility = View.GONE
+            return
+        }
+        val apps = topUsedApps(4, onHomeKeys())
+        if (apps.isEmpty()) {
+            suggestionsRow.visibility = View.GONE
+            return
+        }
+        suggestionsRow.removeAllViews()
+        apps.forEach { app ->
+            val cell = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(0, dp(6), 0, dp(6))
+                setOnClickListener { launch(app, it) }
+                setOnLongClickListener {
+                    showAppMenu(app, it, null)
+                    true
+                }
+            }
+            if (l.showIcons) {
+                cell.addView(ImageView(this).apply { setImageDrawable(app.icon) }, LinearLayout.LayoutParams(dp(40), dp(40)))
+            }
+            cell.addView(TextView(this).apply {
+                text = app.label
+                typeface = Fonts.regular
+                textSize = (if (l.showIcons) 11f else 14f) * l.scale
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER
+                setTextColor(l.secondaryColor)
+                setShadowLayer(6f, 0f, 1f, l.shadowColor)
+                setPadding(dp(2), dp(4), dp(2), 0)
+            })
+            suggestionsRow.addView(cell, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        if (suggestionsRow.visibility != View.VISIBLE) {
+            suggestionsRow.alpha = 0f
+            suggestionsRow.visibility = View.VISIBLE
+            suggestionsRow.animate().alpha(1f).setDuration(200).start()
+        }
+    }
+
+    // ---------------------------------------------------------------- loading
 
     private fun reloadApps() {
         executor.execute {
@@ -289,85 +453,82 @@ class MainActivity : ComponentActivity() {
             if (pkg == null || pkg == "android") null
             else allApps.firstOrNull { it.packageName == pkg && it.user == me }?.key
         }.distinct()
-        prefs.favorites = keys
+        if (prefs.favorites.isEmpty()) prefs.favorites = keys
     }
 
-    // ---------------------------------------------------------------- app actions
+    // ================================================================ app actions
 
     private fun launch(app: AppInfo, view: View?) {
         try {
             var bounds: Rect? = null
             var options: Bundle? = null
-            if (view != null) {
+            if (view != null && view.isAttachedToWindow) {
                 val loc = IntArray(2)
                 view.getLocationOnScreen(loc)
                 bounds = Rect(loc[0], loc[1], loc[0] + view.width, loc[1] + view.height)
                 options = ActivityOptions.makeClipRevealAnimation(view, 0, 0, view.width, view.height).toBundle()
             }
             repo.launch(app, bounds, options)
+            prefs.recordLaunch(app.key)
         } catch (e: Exception) {
             toast("Couldn't open ${app.label}")
         }
     }
 
-    private fun showAppMenu(app: AppInfo, anchor: View) {
-        val popup = PopupMenu(this, anchor)
-        val menu = popup.menu
+    /** [inFolder] = id of the folder the app was long-pressed in, if any. */
+    private fun showAppMenu(app: AppInfo, anchor: View, inFolder: String?) {
         val favorites = prefs.favorites
         val isFav = app.key in favorites
+        val items = mutableListOf<StrataPopup.Item>()
 
-        val shortcuts = repo.shortcutsFor(app).take(4)
-        shortcuts.forEachIndexed { i, s ->
-            menu.add(0, 100 + i, i, s.shortLabel ?: s.longLabel ?: "Shortcut")
-        }
-        menu.add(1, 1, 10, if (isFav) "Remove from favorites" else "Add to favorites")
-        if (isFav && !showingAll) {
-            val idx = favorites.indexOf(app.key)
-            if (idx > 0) menu.add(1, 2, 11, "Move up")
-            if (idx < favorites.size - 1) menu.add(1, 3, 12, "Move down")
-        }
-        menu.add(1, 4, 13, "App info")
-        menu.add(1, 5, 14, "Hide app")
-        menu.add(1, 6, 15, "Uninstall")
-
-        popup.setOnMenuItemClickListener { item ->
-            when (val id = item.itemId) {
-                1 -> toggleFavorite(app)
-                2 -> moveFavorite(app, -1)
-                3 -> moveFavorite(app, +1)
-                4 -> try { repo.openAppInfo(app) } catch (_: Exception) { }
-                5 -> hideApp(app)
-                6 -> safeStart(Intent(Intent.ACTION_DELETE, Uri.fromParts("package", app.packageName, null)))
-                else -> if (id >= 100) {
-                    try {
-                        repo.startShortcut(shortcuts[id - 100])
-                    } catch (_: Exception) {
-                        toast("Shortcut unavailable")
-                    }
+        val density = resources.displayMetrics.densityDpi
+        repo.shortcutsFor(app).take(4).forEach { s ->
+            val icon = try { repo.launcherApps.getShortcutIconDrawable(s, density) } catch (_: Exception) { null }
+            items += StrataPopup.Item(s.shortLabel ?: s.longLabel ?: "Shortcut", icon) {
+                try {
+                    repo.startShortcut(s)
+                } catch (_: Exception) {
+                    toast("Shortcut unavailable")
                 }
             }
-            true
         }
-        popup.show()
+        items += StrataPopup.Item("Widgets") { showAppWidgets(app) }
+        if (inFolder != null) {
+            items += StrataPopup.Item("Move out of folder") { moveOutOfFolder(inFolder, app) }
+        } else {
+            items += StrataPopup.Item(if (isFav) "Remove from home" else "Add to home") { toggleFavorite(app) }
+            items += StrataPopup.Item("Add to folder…") { pickFolderFor(app, anchor) }
+            if (isFav && !showingAll) {
+                val idx = favorites.indexOf(app.key)
+                if (idx > 0) items += StrataPopup.Item("Move up") { moveFavorite(app.key, -1) }
+                if (idx < favorites.size - 1) items += StrataPopup.Item("Move down") { moveFavorite(app.key, +1) }
+            }
+        }
+        items += StrataPopup.Item("App info") { try { repo.openAppInfo(app) } catch (_: Exception) { } }
+        items += StrataPopup.Item("Hide app") { hideApp(app) }
+        items += StrataPopup.Item("Uninstall", destructive = true) {
+            safeStart(Intent(Intent.ACTION_DELETE, Uri.fromParts("package", app.packageName, null)))
+        }
+        StrataPopup(this).show(anchor, app.label, items)
     }
 
     private fun toggleFavorite(app: AppInfo) {
         val list = prefs.favorites.toMutableList()
         if (!list.remove(app.key)) {
             list += app.key
-            toast("Added ${app.label} to favorites")
+            toast("Added ${app.label} to home")
         }
         prefs.favorites = list
         refreshHome()
     }
 
-    private fun moveFavorite(app: AppInfo, delta: Int) {
+    private fun moveFavorite(entry: String, delta: Int) {
         val list = prefs.favorites.toMutableList()
-        val i = list.indexOf(app.key)
+        val i = list.indexOf(entry)
         val j = i + delta
         if (i < 0 || j !in list.indices) return
         list[i] = list[j]
-        list[j] = app.key
+        list[j] = entry
         prefs.favorites = list
         refreshHome()
     }
@@ -375,38 +536,195 @@ class MainActivity : ComponentActivity() {
     private fun hideApp(app: AppInfo) {
         prefs.hidden = prefs.hidden + app.key
         prefs.favorites = prefs.favorites - app.key
+        val folders = prefs.folders()
+        folders.forEach { it.apps.remove(app.key) }
+        prefs.saveFolders(folders)
         refreshHome()
-        toast("${app.label} hidden. Long-press empty space → Unhide apps to restore.")
+        toast("${app.label} hidden · Settings → Hidden apps to undo")
     }
 
-    // ---------------------------------------------------------------- search
+    // ---------------------------------------------------------------- folders
+
+    private fun setupFolders() {
+        folderOverlay = FolderOverlay(
+            activity = this,
+            container = findViewById(R.id.folder_overlay),
+            onLaunch = { app, v -> launch(app, v) },
+            onAppLongPress = { folderId, app, v -> showAppMenu(app, v, folderId) },
+            onRename = { id -> renameFolder(id) },
+        )
+    }
+
+    private fun pickFolderFor(app: AppInfo, anchor: View) {
+        val folders = prefs.folders()
+        val items = mutableListOf<StrataPopup.Item>()
+        items += StrataPopup.Item("New folder…") { askFolderName("New folder", "") { name -> createFolder(name, app) } }
+        folders.forEach { f -> items += StrataPopup.Item(f.name) { addToFolder(f.id, app) } }
+        StrataPopup(this).show(anchor, "Add ${app.label} to", items)
+    }
+
+    private fun askFolderName(title: String, current: String, onDone: (String) -> Unit) {
+        val input = EditText(this).apply {
+            setText(current)
+            setSelection(current.length)
+            hint = "Folder name"
+            typeface = Fonts.regular
+            setSingleLine()
+        }
+        val box = FrameLayout(this).apply {
+            setPadding(dp(24), dp(8), dp(24), 0)
+            addView(input)
+        }
+        AlertDialog.Builder(this, R.style.Theme_Strata_Dialog)
+            .setTitle(title)
+            .setView(box)
+            .setPositiveButton("OK") { _, _ ->
+                val name = input.text.toString().trim().ifEmpty { "Folder" }
+                onDone(name)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+        input.requestFocus()
+    }
+
+    private fun createFolder(name: String, app: AppInfo) {
+        val folders = prefs.folders()
+        folders.forEach { it.apps.remove(app.key) }
+        val folder = Folder(UUID.randomUUID().toString().take(8), name, mutableListOf(app.key))
+        folders += folder
+        prefs.saveFolders(folders)
+        val favs = prefs.favorites.toMutableList()
+        val entry = Prefs.FOLDER_PREFIX + folder.id
+        val idx = favs.indexOf(app.key)
+        if (idx >= 0) favs[idx] = entry else favs += entry
+        prefs.favorites = favs
+        cleanupFolders()
+        refreshHome()
+    }
+
+    private fun addToFolder(folderId: String, app: AppInfo) {
+        val folders = prefs.folders()
+        folders.forEach { if (it.id != folderId) it.apps.remove(app.key) }
+        folders.firstOrNull { it.id == folderId }?.let { if (app.key !in it.apps) it.apps += app.key }
+        prefs.saveFolders(folders)
+        prefs.favorites = prefs.favorites - app.key
+        cleanupFolders()
+        refreshHome()
+    }
+
+    private fun moveOutOfFolder(folderId: String, app: AppInfo) {
+        val folders = prefs.folders()
+        val folder = folders.firstOrNull { it.id == folderId } ?: return
+        folder.apps.remove(app.key)
+        prefs.saveFolders(folders)
+        val favs = prefs.favorites.toMutableList()
+        val idx = favs.indexOf(Prefs.FOLDER_PREFIX + folderId)
+        if (app.key !in favs) favs.add(if (idx >= 0) idx + 1 else favs.size, app.key)
+        prefs.favorites = favs
+        cleanupFolders()
+        refreshHome()
+        reopenFolder(folderId)
+    }
+
+    /** Removes empty folders and folder entries that no longer exist. */
+    private fun cleanupFolders() {
+        val folders = prefs.folders()
+        val empty = folders.filter { it.apps.isEmpty() }.map { it.id }.toSet()
+        if (empty.isNotEmpty()) prefs.saveFolders(folders.filter { it.id !in empty })
+        val ids = prefs.folders().map { it.id }.toSet()
+        prefs.favorites = prefs.favorites.filter {
+            !it.startsWith(Prefs.FOLDER_PREFIX) || it.removePrefix(Prefs.FOLDER_PREFIX) in ids
+        }
+    }
+
+    private fun reopenFolder(folderId: String) {
+        val folder = prefs.folders().firstOrNull { it.id == folderId }
+        if (folder == null) {
+            folderOverlay.close()
+            return
+        }
+        val byKey = allApps.associateBy { it.key }
+        folderOverlay.update(folder.id, folder.name, folder.apps.mapNotNull { byKey[it] })
+    }
+
+    private fun renameFolder(id: String) {
+        val folders = prefs.folders()
+        val folder = folders.firstOrNull { it.id == id } ?: return
+        askFolderName("Rename folder", folder.name) { name ->
+            folder.name = name
+            prefs.saveFolders(folders)
+            refreshHome()
+            reopenFolder(id)
+        }
+    }
+
+    private fun showFolderMenu(row: Row.FolderRow, anchor: View) {
+        val entry = Prefs.FOLDER_PREFIX + row.id
+        val favs = prefs.favorites
+        val idx = favs.indexOf(entry)
+        val items = mutableListOf(
+            StrataPopup.Item("Open") { folderOverlay.open(row.id, row.name, row.apps) },
+            StrataPopup.Item("Rename") { renameFolder(row.id) },
+        )
+        if (idx > 0) items += StrataPopup.Item("Move up") { moveFavorite(entry, -1) }
+        if (idx in 0 until favs.size - 1) items += StrataPopup.Item("Move down") { moveFavorite(entry, +1) }
+        items += StrataPopup.Item("Delete folder", destructive = true) {
+            // Apps go back onto the home list where the folder was.
+            val folders = prefs.folders()
+            val folder = folders.firstOrNull { it.id == row.id }
+            val list = prefs.favorites.toMutableList()
+            val at = list.indexOf(entry)
+            list.remove(entry)
+            folder?.apps?.filter { it !in list }?.let { list.addAll(if (at >= 0) at else list.size, it) }
+            prefs.favorites = list
+            prefs.saveFolders(folders.filter { it.id != row.id })
+            refreshHome()
+        }
+        StrataPopup(this).show(anchor, row.name, items)
+    }
+
+    // ================================================================ search
 
     private fun setupSearch() {
         searchOverlay = findViewById(R.id.search_overlay)
         searchInput = findViewById(R.id.search_input)
         val results = findViewById<RecyclerView>(R.id.search_results)
         results.layoutManager = LinearLayoutManager(this)
+        results.itemAnimator = null
+        results.setItemViewCacheSize(16)
         searchAdapter = AppListAdapter(
             large = false,
             onClick = { app, v ->
                 closeSearch()
                 launch(app, v)
             },
-            onLongClick = { app, v -> showAppMenu(app, v) },
+            onLongClick = { app, v -> showAppMenu(app, v, null) },
+            onContactClick = { openContact(it) },
+            onContactCall = { hit ->
+                closeSearch()
+                safeStart(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(hit.number ?: ""))))
+            },
         )
-        searchAdapter.showIcons = prefs.showIcons
         results.adapter = searchAdapter
+        results.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                if (newState == RecyclerView.SCROLL_STATE_DRAGGING) hideKeyboard()
+            }
+        })
 
+        searchInput.typeface = Fonts.regular
         searchInput.doAfterTextChanged { updateSearch(it?.toString().orEmpty()) }
         searchInput.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
                 val query = searchInput.text.toString().trim()
-                val first = if (query.isEmpty()) null else searchAdapter.firstApp()
+                val app = if (query.isEmpty()) null else searchAdapter.firstApp()
+                val contact = if (app == null && query.isNotEmpty()) searchAdapter.firstContact() else null
                 when {
-                    first != null -> {
+                    app != null -> {
                         closeSearch()
-                        launch(first, null)
+                        launch(app, null)
                     }
+                    contact != null -> openContact(contact)
                     query.isNotEmpty() -> webSearch(query)
                 }
                 true
@@ -416,28 +734,101 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun hasContactsPermission() =
+        checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+
     private fun updateSearch(raw: String) {
         val query = raw.trim()
-        val apps = if (query.isEmpty()) {
-            visibleApps()
-        } else {
-            visibleApps()
-                .filter { it.label.contains(query, ignoreCase = true) }
-                .sortedBy { if (it.label.startsWith(query, ignoreCase = true)) 0 else 1 }
+        val seq = ++searchSeq
+        val base = mutableListOf<Row>()
+
+        if (query.isEmpty()) {
+            val used = topUsedApps(6, emptySet())
+            if (used.isNotEmpty()) {
+                base += Row.Header("Suggested")
+                used.forEach { base += Row.App(it) }
+            }
+            base += Row.Header("All apps")
+            visibleApps().forEach { base += Row.App(it) }
+            searchAdapter.submitList(base)
+            return
         }
-        val rows = mutableListOf<Row>()
-        apps.forEach { rows += Row.App(it) }
-        if (query.isNotEmpty()) rows += Row.Action("Search the web for “$query”") { webSearch(query) }
-        searchAdapter.submit(rows)
+
+        // Quick math, e.g. "15% * 240" or "(12+8)/3"
+        SearchEngine.evaluate(query)?.let { v ->
+            val result = SearchEngine.format(v)
+            base += Row.Action("=  $result   (tap to copy)") {
+                getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("result", result))
+                toast("Copied $result")
+            }
+        }
+
+        // Apps, ranked by match quality, then by how often you use them
+        val usage = Suggestions.scores(prefs.launchHistory())
+        val apps = visibleApps()
+            .map { it to SearchEngine.score(it.label, query) }
+            .filter { it.second > 0 }
+            .sortedWith(
+                compareByDescending<Pair<AppInfo, Int>> { it.second + minOf(15.0, (usage[it.first.key] ?: 0.0) * 3).toInt() }
+                    .thenBy { it.first.label.lowercase() }
+            )
+            .take(12)
+            .map { it.first }
+        if (apps.isNotEmpty()) {
+            base += Row.Header("Apps")
+            apps.forEach { base += Row.App(it) }
+        }
+
+        val tail = mutableListOf<Row>()
+        tail += Row.Header("Web")
+        val looksLikeUrl = !query.contains(' ') && query.contains('.') && query.length > 3
+        if (looksLikeUrl) {
+            tail += Row.Action("Open $query") {
+                val url = if (query.startsWith("http")) query else "https://$query"
+                closeSearch()
+                safeStart(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+        }
+        tail += Row.Action("Search “$query” on the web") { webSearch(query) }
+
+        val contactRows = mutableListOf<Row>()
+        if (prefs.searchContacts && !hasContactsPermission()) {
+            contactRows += Row.Header("Contacts")
+            contactRows += Row.Action("Allow contacts in search") {
+                contactsPermission.launch(Manifest.permission.READ_CONTACTS)
+            }
+        }
+        searchAdapter.submitList(base + contactRows + tail)
+
+        if (prefs.searchContacts && hasContactsPermission() && query.length >= 2) {
+            searchExecutor.execute {
+                val hits = SearchEngine.queryContacts(this, query)
+                mainHandler.post {
+                    if (seq != searchSeq || hits.isEmpty()) return@post
+                    val rows = mutableListOf<Row>(Row.Header("Contacts"))
+                    hits.forEach { rows += Row.Contact(it) }
+                    searchAdapter.submitList(base + rows + tail)
+                }
+            }
+        }
     }
 
-    private fun openSearch() {
+    private fun openContact(hit: ContactHit) {
+        closeSearch()
+        val uri = ContactsContract.Contacts.getLookupUri(hit.id, hit.lookupKey)
+        safeStart(Intent(Intent.ACTION_VIEW, uri))
+    }
+
+    fun openSearch() {
         if (searchOverlay.visibility == View.VISIBLE) return
+        folderOverlay.close()
         searchInput.setText("")
         updateSearch("")
         searchOverlay.alpha = 0f
+        searchOverlay.translationY = dp(24).toFloat()
         searchOverlay.visibility = View.VISIBLE
-        searchOverlay.animate().alpha(1f).setDuration(150).start()
+        searchOverlay.animate().alpha(1f).translationY(0f).setDuration(180).start()
         searchInput.requestFocus()
         searchInput.postDelayed({
             getSystemService(InputMethodManager::class.java)
@@ -445,9 +836,13 @@ class MainActivity : ComponentActivity() {
         }, 80)
     }
 
+    private fun hideKeyboard() {
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(searchInput.windowToken, 0)
+    }
+
     private fun closeSearch() {
         if (!::searchOverlay.isInitialized || searchOverlay.visibility != View.VISIBLE) return
-        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(searchInput.windowToken, 0)
+        hideKeyboard()
         searchInput.clearFocus()
         searchOverlay.visibility = View.GONE
     }
@@ -462,7 +857,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // ---------------------------------------------------------------- pages & widgets
+    // ================================================================ pages & widgets
 
     private fun setupPager() {
         pager = findViewById(R.id.pager)
@@ -475,6 +870,15 @@ class MainActivity : ComponentActivity() {
         pager.adapter = PagesAdapter(pages)
         pager.offscreenPageLimit = 2
         pager.setCurrentItem(PAGE_HOME, false)
+        // Gentle fade + depth while swiping between pages.
+        pager.setPageTransformer { page, position ->
+            val p = abs(position).coerceAtMost(1f)
+            page.alpha = 1f - p * 0.55f
+            val scale = 1f - p * 0.05f
+            page.scaleX = scale
+            page.scaleY = scale
+        }
+        (pager.getChildAt(0) as? RecyclerView)?.overScrollMode = View.OVER_SCROLL_NEVER
 
         repeat(pages.size) {
             val dot = View(this).apply {
@@ -499,36 +903,60 @@ class MainActivity : ComponentActivity() {
 
     private fun updateDots(selected: Int) {
         for (i in 0 until dots.childCount) {
-            dots.getChildAt(i).alpha = if (i == selected) 0.95f else 0.35f
+            dots.getChildAt(i).animate().alpha(if (i == selected) 0.95f else 0.35f).setDuration(150).start()
         }
     }
 
-    /** Called by a WidgetPage's "+ Add widget" button and from settings. */
+    /** Called by a WidgetPage's "+ Add widget" button. */
     fun startAddWidget(page: Int) {
-        WidgetPicker.show(this, widgetManager) { provider ->
-            pendingPage = page
-            val id = widgetHost.allocateAppWidgetId()
-            pendingWidgetId = id
-            val bound = try {
-                widgetManager.bindAppWidgetIdIfAllowed(id, provider.profile, provider.provider, null)
-            } catch (e: Exception) {
-                false
+        WidgetPicker.show(this, widgetManager) { choice -> addChoice(page, choice) }
+    }
+
+    /** Swipe right on an app (or "Widgets" in its menu): show only that app's widgets. */
+    private fun showAppWidgets(app: AppInfo) {
+        val shown = WidgetPicker.show(this, widgetManager, app.packageName, "${app.label} widgets") { choice ->
+            AlertDialog.Builder(this, R.style.Theme_Strata_Dialog)
+                .setTitle("Add to which page?")
+                .setItems(arrayOf("Left page", "Right page")) { _, which -> addChoice(which, choice) }
+                .show()
+        }
+        if (!shown) toast("${app.label} has no widgets")
+    }
+
+    private fun addChoice(page: Int, choice: WidgetChoice) {
+        when (choice) {
+            is WidgetChoice.Builtin -> {
+                val entry = WidgetEntry(prefs.nextCustomWidgetId(), StrataWidgets.defaultHeightDp(choice.type), choice.type)
+                widgetPages[page].addEntry(entry)
+                pager.setCurrentItem(if (page == 0) PAGE_LEFT else PAGE_RIGHT, true)
             }
-            if (bound) {
-                configureOrAddPending()
-            } else {
-                // Android asks the user once: "Allow Strata to create widgets?"
-                val intent = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND).apply {
-                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, provider.provider)
-                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, provider.profile)
-                }
-                try {
-                    bindWidgetLauncher.launch(intent)
-                } catch (e: Exception) {
-                    cancelPendingWidget()
-                    toast("Couldn't add that widget")
-                }
+            is WidgetChoice.System -> bindAndAdd(page, choice.info)
+        }
+    }
+
+    private fun bindAndAdd(page: Int, provider: AppWidgetProviderInfo) {
+        pendingPage = page
+        val id = widgetHost.allocateAppWidgetId()
+        pendingWidgetId = id
+        val bound = try {
+            widgetManager.bindAppWidgetIdIfAllowed(id, provider.profile, provider.provider, null)
+        } catch (e: Exception) {
+            false
+        }
+        if (bound) {
+            configureOrAddPending()
+        } else {
+            // Android asks once: "Allow Strata to create widgets?"
+            val intent = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND).apply {
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, provider.provider)
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, provider.profile)
+            }
+            try {
+                bindWidgetLauncher.launch(intent)
+            } catch (e: Exception) {
+                cancelPendingWidget()
+                toast("Couldn't add that widget")
             }
         }
     }
@@ -555,7 +983,7 @@ class MainActivity : ComponentActivity() {
         val id = pendingWidgetId
         if (id == AppWidgetManager.INVALID_APPWIDGET_ID) return
         pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
-        widgetPages[pendingPage].addWidget(id)
+        widgetPages[pendingPage].addSystemWidget(id)
         pager.setCurrentItem(if (pendingPage == 0) PAGE_LEFT else PAGE_RIGHT, true)
     }
 
@@ -567,7 +995,7 @@ class MainActivity : ComponentActivity() {
     }
 
     fun moveWidgetToPage(entry: WidgetEntry, page: Int) {
-        widgetPages[page].addWidget(entry.id, entry.heightDp)
+        widgetPages[page].addEntry(entry)
         pager.setCurrentItem(if (page == 0) PAGE_LEFT else PAGE_RIGHT, true)
     }
 
@@ -581,59 +1009,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // ---------------------------------------------------------------- settings
+    // ================================================================ menus & settings
 
-    private fun showSettings() {
-        val items = arrayOf(
-            if (prefs.showIcons) "Hide app icons" else "Show app icons",
-            "Add widget to left page",
-            "Add widget to right page",
-            "Unhide apps",
-            "Change wallpaper",
-            "Set Strata as default launcher",
-        )
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Strata")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> {
-                        prefs.showIcons = !prefs.showIcons
-                        homeAdapter.showIcons = prefs.showIcons
-                        searchAdapter.showIcons = prefs.showIcons
-                    }
-                    1 -> startAddWidget(0)
-                    2 -> startAddWidget(1)
-                    3 -> showUnhideDialog()
-                    4 -> safeStart(Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), "Wallpaper"))
-                    5 -> safeStart(Intent(Settings.ACTION_HOME_SETTINGS))
-                }
-            }
-            .show()
+    private fun showHomeMenu() {
+        StrataPopup(this).show(clock, "Strata", listOf(
+            StrataPopup.Item("Launcher settings") { openSettings() },
+            StrataPopup.Item("Add widget to left page") { startAddWidget(0) },
+            StrataPopup.Item("Add widget to right page") { startAddWidget(1) },
+            StrataPopup.Item("Search") { openSearch() },
+            StrataPopup.Item("Lock screen") { LockService.lock(this) },
+            StrataPopup.Item("Wallpaper") {
+                safeStart(Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), "Wallpaper"))
+            },
+        ))
     }
 
-    private fun showUnhideDialog() {
-        val hidden = prefs.hidden
-        val apps = allApps.filter { it.key in hidden }
-        if (apps.isEmpty()) {
-            toast("No hidden apps")
-            return
-        }
-        val checked = BooleanArray(apps.size)
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Unhide apps")
-            .setMultiChoiceItems(apps.map { it.label }.toTypedArray(), checked) { _, which, isChecked ->
-                checked[which] = isChecked
-            }
-            .setPositiveButton("Unhide") { _, _ ->
-                val restore = apps.filterIndexed { i, _ -> checked[i] }.map { it.key }.toSet()
-                prefs.hidden = prefs.hidden - restore
-                refreshHome()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+    private fun openSettings() {
+        safeStart(Intent(this, SettingsActivity::class.java))
     }
 
-    // ---------------------------------------------------------------- system glue
+    // ================================================================ system glue
 
     private fun setupInsets() {
         val root = findViewById<View>(R.id.root)
@@ -659,6 +1054,7 @@ class MainActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    folderOverlay.isOpen -> folderOverlay.close()
                     searchOverlay.visibility == View.VISIBLE -> closeSearch()
                     showingAll -> showFavorites()
                     pager.currentItem != PAGE_HOME -> pager.setCurrentItem(PAGE_HOME, true)
@@ -667,7 +1063,7 @@ class MainActivity : ComponentActivity() {
         })
     }
 
-    @SuppressLint("WrongConstant", "PrivateApi")
+    @android.annotation.SuppressLint("WrongConstant", "PrivateApi")
     private fun expandNotifications() {
         try {
             val service = getSystemService("statusbar")

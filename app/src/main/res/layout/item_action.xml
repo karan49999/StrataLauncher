@@ -3,6 +3,7 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:background="?android:attr/selectableItemBackground"
+    android:fontFamily="@font/lexend_regular"
     android:paddingTop="14dp"
     android:paddingBottom="14dp"
     android:textColor="@color/accent"

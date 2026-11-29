@@ -1,0 +1,71 @@
+package com.karan.strata
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import java.util.Calendar
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.min
+
+/** The user's appearance settings, bundled so views can restyle in one go. */
+data class Look(
+    val textColor: Int,
+    val accent: Int,
+    val scale: Float,
+    val showIcons: Boolean,
+) {
+    val isDarkText: Boolean get() = luminance(textColor) < 0.5
+    val shadowColor: Int get() = if (isDarkText) 0x55FFFFFF else 0x99000000.toInt()
+    val secondaryColor: Int get() = withAlpha(textColor, 0xCC)
+    val faintColor: Int get() = withAlpha(textColor, 0x55)
+
+    companion object {
+        fun from(p: Prefs) = Look(p.textColor, p.accentColor, p.textScale, p.showIcons)
+
+        fun luminance(c: Int): Double =
+            (0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)) / 255.0
+
+        fun withAlpha(c: Int, alpha: Int): Int = (c and 0x00FFFFFF) or (alpha shl 24)
+
+        /** Colors used by popups/folders, which always sit on a dark card. */
+        val POPUP_BG = 0xF21D1D24.toInt()
+        val POPUP_TEXT = Color.WHITE
+        val POPUP_SUBTEXT = 0xA6FFFFFF.toInt()
+    }
+}
+
+object Fonts {
+    lateinit var light: Typeface
+        private set
+    lateinit var regular: Typeface
+        private set
+    lateinit var medium: Typeface
+        private set
+
+    fun init(context: Context) {
+        if (::regular.isInitialized) return
+        val res = context.applicationContext.resources
+        light = res.getFont(R.font.lexend_light)
+        regular = res.getFont(R.font.lexend_regular)
+        medium = res.getFont(R.font.lexend_medium)
+    }
+}
+
+/** Ranks apps by how often and how recently you open them, with a boost for the current time of day. */
+object Suggestions {
+    fun scores(history: List<Pair<String, Long>>, now: Long = System.currentTimeMillis()): Map<String, Double> {
+        val cal = Calendar.getInstance()
+        val hourNow = cal.get(Calendar.HOUR_OF_DAY)
+        val result = HashMap<String, Double>()
+        for ((key, time) in history) {
+            val ageDays = (now - time) / 86_400_000.0
+            var s = exp(-ageDays / 7.0)
+            cal.timeInMillis = time
+            val diff = abs(cal.get(Calendar.HOUR_OF_DAY) - hourNow)
+            if (min(diff, 24 - diff) <= 1) s *= 2.0
+            result[key] = (result[key] ?: 0.0) + s
+        }
+        return result
+    }
+}

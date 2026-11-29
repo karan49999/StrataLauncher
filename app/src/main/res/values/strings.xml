@@ -2,5 +2,6 @@
 <resources>
     <string name="app_name">Strata</string>
     <string name="search_hint">Search apps or the web</string>
-    <string name="empty_favorites">Slide your finger along the letters on the right to find any app.\n\nLong-press an app to add it to favorites.\nSwipe left or right for your widget pages.</string>
+    <string name="empty_favorites">Slide your finger along the letters on the right to find any app.\n\nLong-press an app to add it to home or a folder.\nSwipe right on an app to see its widgets.\nDouble-tap the letters to lock your phone.</string>
+    <string name="lock_service_description">Lets Strata lock your screen when you double-tap the alphabet strip or empty space on the home screen. Strata does not read or collect anything on your screen.</string>
 </resources>

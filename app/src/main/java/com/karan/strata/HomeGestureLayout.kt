@@ -25,6 +25,7 @@ class HomeGestureLayout @JvmOverloads constructor(
     var onSwipeDown: (() -> Unit)? = null
     var onSwipeUp: (() -> Unit)? = null
     var onLongPressEmpty: (() -> Unit)? = null
+    var onDoubleTapEmpty: (() -> Unit)? = null
     var canScrollUp: () -> Boolean = { false }
     var canScrollDown: () -> Boolean = { false }
 
@@ -35,6 +36,10 @@ class HomeGestureLayout @JvmOverloads constructor(
 
     private val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean = true
+        override fun onDoubleTap(e: MotionEvent): Boolean {
+            onDoubleTapEmpty?.invoke()
+            return true
+        }
         override fun onLongPress(e: MotionEvent) {
             if (fired) return
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)

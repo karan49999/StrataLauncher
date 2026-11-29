@@ -21,11 +21,20 @@
         android:layout_height="wrap_content"
         android:layout_weight="1"
         android:ellipsize="end"
-        android:fontFamily="sans-serif"
+        android:fontFamily="@font/lexend_regular"
         android:shadowColor="@color/text_shadow"
         android:shadowDy="1"
         android:shadowRadius="6"
         android:singleLine="true"
         android:textColor="@color/text_primary"
         android:textSize="24sp" />
+
+    <TextView
+        android:id="@+id/count"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="10dp"
+        android:fontFamily="@font/lexend_medium"
+        android:textSize="13sp"
+        android:visibility="gone" />
 </LinearLayout>
