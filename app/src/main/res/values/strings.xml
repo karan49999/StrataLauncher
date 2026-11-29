@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Strata</string>
+    <string name="search_hint">Search apps or the web</string>
+    <string name="empty_favorites">Slide your finger along the letters on the right to find any app.\n\nLong-press an app to add it to favorites.\nSwipe left or right for your widget pages.</string>
+</resources>
