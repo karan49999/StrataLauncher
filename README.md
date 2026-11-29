@@ -13,32 +13,31 @@ A minimal, Niagara-style Android launcher with **widget pages on both sides** of
  └──────────────┘   └──────────────┘   └──────────────┘
 ```
 
-## Features
+## Features (v2.0)
+
+**Look & feel**
+- **Lexend** font throughout
+- Settings (long-press the clock, or long-press empty space → Launcher settings): text size, text color,
+  accent color, app icons on/off, suggestions on/off, hidden apps, quick lock, contacts in search
+- Custom rounded pop-up menus, smooth page transitions, diff-based lists for smooth scrolling
 
 **Home**
-- Large clock and date (tap the clock → alarms, tap the date → calendar)
-- Short list of favorite apps in big type, over your wallpaper
-- **Alphabet scrubber** on the right edge: slide your finger and the letters bulge out in a wave.
-  The list jumps to every app under that letter, with a haptic tick per letter
-- Swipe **down** → notification shade · swipe **up** → search · **back** / **home** → favorites again
-- Long-press an app → app shortcuts, add/remove favorite, move up/down, app info, hide, uninstall
-- Long-press empty space (or the clock) → settings
-- On first run, favorites are pre-filled with your phone, messages, browser, camera and gallery apps
+- Big clock and date, **suggested apps** row (learns what you open and when), favorites in large type
+- **Alphabet scrubber** with wave effect and haptics; **double-tap it to lock the phone**
+- **Folders**: long-press an app → *Add to folder…*; tap a folder to open its pop-up card
+- **Swipe right on an app** → all of that app's widgets, ready to add · swipe left → right widget page
+- Swipe down → notifications · swipe up → search · double-tap empty space → lock
 
-**Widget pages (swipe left / right from home)**
-- Add any widget from any installed app (built-in picker with previews)
-- Widgets are full-width and stack vertically; the page scrolls
-- Long-press a widget → taller / shorter, move up / down, move to the other page, widget settings, remove
+**Smart search** (swipe up)
+- Apps (matches prefixes, initials like "gm" → Google Maps, and typos), ranked by how often you use them
+- Contacts with a one-tap Call button · web search · open web addresses · quick math ("15%*240")
 
-**Search**
-- Instant filtering as you type; press Go to open the top match
-- "Search the web for …" fallback
+**Widget pages** (swipe left / right)
+- Any app widget, plus Strata widgets: **Note**, **Big clock**, **Battery**, **Search bar**
+- Long-press a widget → taller / shorter, reorder, move to the other page, settings, remove
 
-**Settings**
-- Show/hide app icons, unhide apps, change wallpaper, set as default launcher
-
-Also: work-profile apps (badged icons), auto-refresh when apps are installed or removed.
-Requires Android 8.0+.
+**Quick lock** uses an Accessibility permission (Settings → Quick lock → Lock permission) so
+fingerprint / face unlock keep working. Strata uses it only to lock the screen.
 
 ## Get the APK without a computer (GitHub)
 
@@ -65,6 +64,13 @@ create one (Gradle 8.9). Then click **Run**, or use *Build → Build APK(s)*.
 | `WidgetHost.kt` | Widget host + long-pressable widget view |
 | `WidgetPicker.kt` | Built-in widget chooser |
 | `AppRepository.kt` | Loading apps, launching, shortcuts |
-| `Prefs.kt` | Saved favorites, hidden apps, widget layout |
+| `Prefs.kt` | Saved favorites, folders, settings, usage history, widget layout |
+| `SettingsActivity.kt` | Launcher settings screen |
+| `SearchEngine.kt` | Smart matching, contacts, quick math |
+| `FolderOverlay.kt` / `FolderIconDrawable.kt` | Folder pop-up and folder icon |
+| `StrataPopup.kt` | The custom pop-up menus |
+| `StrataWidgets.kt` | Built-in note / clock / battery / search widgets |
+| `AppSwipeHelper.kt` | Swipe gestures on app rows |
+| `LockService.kt` | Double-tap to lock |
 
 Tweak the accent color in `res/values/colors.xml`, or the type sizes in `res/layout/item_app.xml`.
