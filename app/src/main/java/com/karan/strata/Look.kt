@@ -1,6 +1,8 @@
 package com.karan.strata
 
 import android.content.Context
+import android.content.res.Resources
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
@@ -10,6 +12,7 @@ import android.graphics.PixelFormat
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import java.util.Calendar
 import kotlin.math.abs
@@ -44,15 +47,37 @@ data class Look(
     }
 }
 
-/** Hands out app icons in the chosen style, cached so scrolling stays smooth. */
+/**
+ * Hands out app icons in the chosen style. Each icon is drawn once into a bitmap and cached;
+ * every caller gets its own small drawable around that bitmap, so the same icon can appear in
+ * several places (list, suggestions, folders) at once without glitches.
+ */
 object Icons {
-    private val cache = HashMap<String, Drawable>()
+    private const val SIZE = 160
+    private val cache = HashMap<String, Bitmap>()
 
     fun clear() = cache.clear()
 
     fun forApp(app: AppInfo, look: Look, color: Int = look.textColor): Drawable? {
-        if (!look.monoIcons) return app.icon
-        return cache.getOrPut(app.key + "|" + color) { MonoIconDrawable(app.monoLayer, app.icon, color) }
+        if (app.icon == null && app.monoLayer == null) return null
+        val key = app.key + "|" + (if (look.monoIcons) color.toString() else "full")
+        val bitmap = cache.getOrPut(key) {
+            val source: Drawable = if (look.monoIcons) MonoIconDrawable(app.monoLayer, app.icon, color)
+            else (app.icon!!.constantState?.newDrawable() ?: app.icon).mutate()
+            render(source)
+        }
+        return BitmapDrawable(Resources.getSystem(), bitmap)
+    }
+
+    private fun render(d: Drawable): Bitmap {
+        val bmp = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        d.setBounds(0, 0, SIZE, SIZE)
+        try {
+            d.draw(canvas)
+        } catch (_: Exception) {
+        }
+        return bmp
     }
 }
 

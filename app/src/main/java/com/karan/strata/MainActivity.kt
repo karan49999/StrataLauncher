@@ -270,7 +270,7 @@ class MainActivity : ComponentActivity() {
         homeView = layoutInflater.inflate(R.layout.page_home, null) as HomeGestureLayout
         appList = homeView.findViewById(R.id.app_list)
         scrubber = homeView.findViewById(R.id.scrubber)
-        headerView = layoutInflater.inflate(R.layout.home_header, appList, false)
+        headerView = layoutInflater.inflate(R.layout.home_header, FrameLayout(this), false)
         clock = headerView.findViewById(R.id.clock)
         date = headerView.findViewById(R.id.date)
         suggestionsRow = headerView.findViewById(R.id.suggestions)

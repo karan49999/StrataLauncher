@@ -48,13 +48,18 @@ jobs:
             sleep 3
             adb shell input keyevent KEYCODE_BACK
             sleep 2
-            adb shell am start -W -n com.karan.strata/.SettingsActivity || true
-            sleep 5
+            adb shell input tap 1000 600
+            sleep 1
+            adb shell input tap 1000 600
+            sleep 3
+            adb shell input keyevent KEYCODE_BACK
+            sleep 2
             adb logcat -d -b crash > crash.txt || true
             adb logcat -d > full.txt || true
             echo "===== CRASH BUFFER ====="; cat crash.txt
             echo "===== PROCESS ====="; adb shell pidof com.karan.strata || echo "NOT RUNNING"
             adb exec-out screencap -p > screen.png || true
+            if [ -s crash.txt ]; then echo "Strata crashed"; exit 1; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
